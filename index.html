@@ -102,11 +102,14 @@ input[type=color]{width:40px;height:36px;padding:2px;border:1px solid var(--line
 .aibox{margin-top:10px;padding:10px;border:1px dashed var(--line);border-radius:8px}
 .aibox summary{font-size:.8rem;font-weight:400;color:var(--sub)}
 #ai-log{white-space:pre-wrap;font-size:.74rem;max-height:200px;overflow:auto;background:var(--bg);padding:8px;border-radius:6px;margin:6px 0 0}
+.hd{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.lnk{text-decoration:none;display:inline-block;color:var(--accent)}
+li.task.lowest{opacity:.55}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>우선순위 정렬 할일 목록</h1>
+  <div class="hd"><h1>우선순위 정렬 할일 목록</h1><a class="mini lnk" href="flow.html" target="_blank" rel="noopener">공정도 보기 ↗</a></div>
   <p class="lead">중요도는 영향력·목표 연관성·금전 가치로, 긴급도는 마감일로 평가해 지금 할 순서를 정렬합니다.</p>
 
   <div class="panel">
@@ -235,7 +238,7 @@ const DEF_RULES = [
 let state = { tasks: [], goals: [], w: { ...DEF_W } };
 try {
   const s = JSON.parse(localStorage.getItem(KEY));
-  if (s && s.tasks) state = { tasks: s.tasks, goals: s.goals || [], w: { ...DEF_W, ...s.w } };
+  if (s && s.tasks) state = { ...s, goals: s.goals || [], w: { ...DEF_W, ...s.w } };
   else {
     const o = JSON.parse(localStorage.getItem('todo-priority-v1'));
     if (o && o.tasks) state.tasks = o.tasks.map(t => ({ id: t.id, title: t.title, a: t.imp, g: t.imp, money: null, dl: '', u: t.urg, q: t.quick, done: t.done }));
@@ -307,8 +310,9 @@ function score(t) {
   const w = state.w, sum = w.imp + w.urg + w.q || 1;
   return Math.round((impOf(t) * w.imp + urgOf(t) * w.urg + qOf(t) * w.q) / (5 * sum) * 100);
 }
-const depsOf = t => state.tasks.filter(x => !x.done && x.pre === t.id);
-const isBlocked = t => { if (!t.pre) return false; const p = state.tasks.find(x => x.id === t.pre); return !!p && !p.done; };
+const depIds = t => { const s = new Set(t.deps || []); if (t.pre) s.add(t.pre); return [...s]; };
+const depsOf = t => state.tasks.filter(x => !x.done && depIds(x).includes(t.id));
+const isBlocked = t => depIds(t).some(i => { const p = state.tasks.find(x => x.id === i); return !!p && !p.done; });
 function effScore(t, seen = []) {
   if (seen.includes(t.id)) return score(t);
   return Math.max(score(t), ...depsOf(t).map(d => Math.round(0.9 * effScore(d, [...seen, t.id]))));
@@ -364,8 +368,15 @@ function collect() {
     pre: $('pre').value ? +$('pre').value : null, subs: curSubs.map(x => ({ ...x })) };
 }
 function hasCycle(id, pre) {
-  let cur = pre, n = 0;
-  while (cur && n++ < 100) { if (cur === id) return true; const x = state.tasks.find(t => t.id === cur); cur = x ? x.pre : null; }
+  const seen = new Set(), st = [pre];
+  while (st.length) {
+    const c = st.pop();
+    if (c === id) return true;
+    if (seen.has(c)) continue;
+    seen.add(c);
+    const x = state.tasks.find(t => t.id === c);
+    if (x) depIds(x).forEach(d => st.push(d));
+  }
   return false;
 }
 function renderSubsEdit() {
@@ -424,13 +435,23 @@ function spawnNext(t) {
   if (t.spawned) return; t.spawned = true;
   let nd = t.dl || '';
   if (nd) { nd = addPeriod(nd, t.rec); let n = 0; while (daysLeft(nd) < 0 && n++ < 400) nd = addPeriod(nd, t.rec); }
-  state.tasks.push({ ...t, id: Date.now() + Math.random(), dl: nd, subs: t.subs.map(x => ({ t: x.t, d: false })), actual: 0, run: null, done: false, spawned: false, pre: null });
+  state.tasks.push({ ...t, id: Date.now() + Math.random(), dl: nd, subs: t.subs.map(x => ({ t: x.t, d: false })), actual: 0, run: null, done: false, spawned: false, pre: null, deps: [] });
 }
 
+function flowChips(t) {
+  let h = '';
+  if (t.deploy) h += '<span>🚀 배포</span>';
+  if (t.reversible) h += '<span>↺ 가역</span>';
+  const rt = t.inv > 0 && t.eff > 0 ? t.eff / t.inv : null; if (rt !== null) h += '<span>가성비 ' + rt.toFixed(1) + '</span>';
+  if (t.lowest && !t.done) h += '<span>🌫 절대적 후순위</span>';
+  const rk = t.risk && t.risk.lvl; if (rk) h += '<span>실패 리스크 ' + ['', '낮음', '중간', '높음'][rk] + '</span>';
+  const un = (t.assumes || []).filter(a => !a.ok).length; if (un) h += '<span>미확인 가정 ' + un + '</span>';
+  return h;
+}
 function taskItem(t, active) {
   const li = document.createElement('li');
   const idx = active.indexOf(t), blk = isBlocked(t);
-  li.className = 'task' + (t.done ? ' done' : '') + (blk ? ' blocked' : '') + (idx === 0 ? ' first' : '');
+  li.className = 'task' + (t.done ? ' done' : '') + (blk ? ' blocked' : '') + (idx === 0 ? ' first' : '') + (t.lowest && !t.done ? ' lowest' : '');
   const d = daysLeft(t.dl), m = moneyScore(t.money), own = score(t), eff = effScore(t), rm = boostOf(t);
   const dtxt = d === null ? '' : d === 0 ? ' (D-day)' : d > 0 ? ' (D-' + d + ')' : ' (' + (-d) + '일 지남)';
   li.innerHTML = '<div class="rank">' + (t.done ? '✓' : blk ? '⏳' : idx + 1) + '</div><div><div class="name"></div><div class="chips">' +
@@ -441,9 +462,10 @@ function taskItem(t, active) {
     '<div class="act">' + (t.done ? '<button data-a="actual">실제시간</button>' : '<button data-a="timer">' + (t.run ? '정지' : '시작') + '</button>') +
     '<button data-a="edit">수정</button><button data-a="done">' + (t.done ? '되돌리기' : '완료') + '</button><button data-a="del">삭제</button></div>';
   li.querySelector('.name').textContent = t.title;
+  const fc = flowChips(t); if (fc) li.querySelector('.chips').insertAdjacentHTML('beforeend', fc);
   const ti = li.querySelector('.tinfo'); ti.innerHTML = timeHtml(t); if (!ti.innerHTML) ti.remove();
   const bk = li.querySelector('.blk');
-  if (blk) bk.textContent = '선행 작업 "' + state.tasks.find(x => x.id === t.pre).title + '"을(를) 끝내면 시작할 수 있어요.'; else bk.remove();
+  if (blk) bk.textContent = '선행 작업 ' + depIds(t).map(i => state.tasks.find(x => x.id === i)).filter(q => q && !q.done).map(q => '"' + q.title + '"').join(', ') + '을(를) 끝내면 시작할 수 있어요.'; else bk.remove();
   const sb = li.querySelector('.subs');
   if (t.subs.length) {
     li.querySelector('.chips').insertAdjacentHTML('beforeend', '<span>하위 작업 ' + t.subs.filter(x => x.d).length + '/' + t.subs.length + '</span>');
@@ -466,7 +488,7 @@ function taskItem(t, active) {
     t.done = !t.done; save(); render();
   };
   li.querySelector('[data-a=del]').onclick = () => {
-    state.tasks = state.tasks.filter(x => x !== t); state.tasks.forEach(x => { if (x.pre === t.id) x.pre = null; });
+    state.tasks = state.tasks.filter(x => x !== t); state.tasks.forEach(x => { if (x.pre === t.id) x.pre = null; if (x.deps) x.deps = x.deps.filter(i => i !== t.id); });
     if (editId === t.id) resetForm();
     save(); render();
   };
@@ -593,9 +615,16 @@ function syncAll() {
   Object.keys(wsl).forEach(k => { wsl[k][0].value = state.w[k]; wsl[k][1].textContent = state.w[k]; });
   syncBuf(); renderRules(); refreshGoals();
 }
+function exportJson() {
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  const o = Object.assign({}, raw && Array.isArray(raw.tasks) ? raw : state);
+  o.app = 'todo-priority'; o.version = 3; o.exportedAt = new Date().toISOString();
+  return JSON.stringify(o);
+}
 $('exp').onclick = () => {
   const a = document.createElement('a'), n = new Date();
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(state)], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([exportJson()], { type: 'application/json' }));
   a.download = 'todo-backup-' + n.getFullYear() + ('0' + (n.getMonth() + 1)).slice(-2) + ('0' + n.getDate()).slice(-2) + '.json';
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
@@ -606,8 +635,10 @@ $('imp').onchange = e => {
     try {
       const o = JSON.parse(rd.result);
       if (!o || !Array.isArray(o.tasks)) throw new Error('형식 오류');
-      if (!confirm('현재 목록을 이 파일의 내용으로 바꿀까요? (할일 ' + o.tasks.length + '개)')) return;
-      state = { tasks: o.tasks, goals: o.goals || [], w: { ...DEF_W, ...o.w }, rules: o.rules, buf: o.buf, view: o.view };
+      const nLink = o.tasks.reduce((a, t) => a + new Set([...(t.deps || []), ...(t.pre ? [t.pre] : [])]).size, 0);
+      const nAsm = o.tasks.reduce((a, t) => a + (t.assumes || []).length, 0), nPos = o.tasks.filter(t => t.pos).length;
+      if (!confirm('현재 목록을 이 파일의 내용으로 바꿀까요?\n할일 ' + o.tasks.length + '개 · 공정도 배치 ' + nPos + '개 · 연결 ' + nLink + '개 · 가정 ' + nAsm + '개')) return;
+      state = { ...o, goals: o.goals || [], w: { ...DEF_W, ...o.w } };
       normalize(); resetForm(); save(); syncAll(); render();
     } catch (err) { alert('불러올 수 없는 파일입니다.'); }
   };
@@ -834,6 +865,15 @@ $('ai-clr').onclick = () => { curAdj = 0; $('ai-clr').hidden = true; setAi('비�
 $('ai-model').onchange = () => { if (engine && engine.unload) engine.unload(); engine = null; };
 setAi(AI_IDLE);
 
+window.addEventListener('storage', e => {
+  if (e.key !== KEY || !e.newValue) return;
+  try {
+    const o = JSON.parse(e.newValue);
+    if (!o || !Array.isArray(o.tasks)) return;
+    state = { ...o, goals: o.goals || [], w: { ...DEF_W, ...o.w } };
+    normalize(); syncAll(); render();
+  } catch (err) {}
+});
 buildSegs(); refreshGoals(); renderRules(); render();
 </script>
 </body>
